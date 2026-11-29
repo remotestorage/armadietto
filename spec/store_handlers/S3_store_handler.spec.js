@@ -14,6 +14,9 @@ const { configureLogger } = require('../../lib/logger');
 const { shouldCreateDeleteAndReadAccounts } = require('../account.spec');
 const callMiddleware = require('../util/callMiddleware');
 const { NoSuchKey } = require('@aws-sdk/client-s3');
+const express = require('express');
+const net = require('node:net');
+const { once } = require('node:events');
 
 const BLOB_PREFIX = 'remoteStorageBlob/';
 const CONTENT_TYPE_SEPARATOR = '!'; // separates Content-Type from path
@@ -248,6 +251,64 @@ describe('S3 store router', function () {
         .to.be.rejectedWith(SyntaxError); // 0-length
       await expect(this.store.readJson(this.bucketName, typeCachePath1))
         .to.be.rejectedWith(NoSuchKey);
+    });
+  });
+
+  describe('client disconnect during GET', function () {
+    before(async function () {
+      const username = 'automated-test-' + Math.round(Math.random() * Number.MAX_SAFE_INTEGER);
+      const user = await this.store.createUser({ username, contactURL: 'r@s.tt' }, new Set());
+      this.userIdDisconnect = user.username;
+      // larger than the socket buffers, so the response is still streaming when the client resets
+      this.bigContent = Buffer.alloc(4_000_000, 'x');
+      const [_req, putRes] = await callMiddleware(this.handler, {
+        method: 'PUT',
+        url: `/${this.userIdDisconnect}/disconnect/big`,
+        headers: { 'Content-Length': this.bigContent.length, 'Content-Type': 'application/octet-stream' },
+        body: this.bigContent
+      });
+      expect(putRes.statusCode).to.equal(201);
+
+      const app = express();
+      app.set('folder_items_contain_type', true);
+      app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+      app.use(this.handler);
+      this.server = app.listen(0, '127.0.0.1');
+      await once(this.server, 'listening');
+    });
+
+    after(async function () {
+      if (this.server) {
+        this.server.closeAllConnections(); // the keep-alive connection from fetch()
+        await new Promise(resolve => this.server.close(resolve));
+      }
+      await deleteUsersLoggingFailures(this.accountMgr, [this.userIdDisconnect]);
+    });
+
+    it('keeps serving after clients reset the connection mid-stream', async function () {
+      const unhandled = [];
+      const onUnhandled = reason => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const { port } = this.server.address();
+        for (let i = 0; i < 2; ++i) {
+          await new Promise((resolve, reject) => {
+            const socket = net.connect(port, '127.0.0.1', () => {
+              socket.write(`GET /${this.userIdDisconnect}/disconnect/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+            });
+            socket.once('data', () => { socket.resetAndDestroy(); resolve(); });
+            socket.once('error', reject);
+          });
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(unhandled).to.deep.equal([]);
+
+        const res = await fetch(`http://127.0.0.1:${port}/${this.userIdDisconnect}/disconnect/big`);
+        expect(res.status).to.equal(200);
+        expect((await res.arrayBuffer()).byteLength).to.equal(this.bigContent.length);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
     });
   });
 });

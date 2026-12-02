@@ -95,7 +95,7 @@ jobs:
   #  - name: Load docker image
   #    run: docker load --input /tmp/docker.tar
   publish:
-    if: github.event_name == 'release' || github.ref_type == 'tag'
+    if: github.event_name == 'release' || github.ref_type == 'tag' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     needs:
       - version

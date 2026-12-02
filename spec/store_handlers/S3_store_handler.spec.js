@@ -311,4 +311,56 @@ describe('S3 store router', function () {
       }
     });
   });
+
+  describe('conditional PUT under simultaneous writes', function () {
+    const WRITERS = 8;
+
+    before(async function () {
+      const username = 'automated-test-' + Math.round(Math.random() * Number.MAX_SAFE_INTEGER);
+      const user = await this.store.createUser({ username, contactURL: 'r@s.tt' }, new Set());
+      this.userIdConditional = user.username;
+    });
+
+    after(async function () {
+      await deleteUsersLoggingFailures(this.accountMgr, [this.userIdConditional]);
+    });
+
+    function putAll (handler, url, headers) {
+      return Promise.all(Array.from({ length: WRITERS }, (_, i) => callMiddleware(handler, {
+        method: 'PUT',
+        url,
+        headers: { 'Content-Length': 8, 'Content-Type': 'text/plain', ...headers },
+        body: `writer ${i}`
+      })));
+    }
+
+    it('creates a document for only one of simultaneous If-None-Match: * requests', async function () {
+      const results = await putAll(this.handler, `/${this.userIdConditional}/cond/create`, { 'If-None-Match': '*' });
+
+      const statuses = results.map(([, res]) => res.statusCode);
+      expect(statuses.filter(status => status === 201)).to.have.length(1);
+      for (const status of statuses) {
+        expect(status).to.be.oneOf([201, 409, 412]);
+      }
+    });
+
+    it('updates a document for only one of simultaneous If-Match requests', async function () {
+      const url = `/${this.userIdConditional}/cond/update`;
+      const [, createRes] = await callMiddleware(this.handler, {
+        method: 'PUT',
+        url,
+        headers: { 'Content-Length': 8, 'Content-Type': 'text/plain' },
+        body: 'original'
+      });
+      expect(createRes.statusCode).to.equal(201);
+
+      const results = await putAll(this.handler, url, { 'If-Match': createRes.get('ETag') });
+
+      const statuses = results.map(([, res]) => res.statusCode);
+      expect(statuses.filter(status => status === 200)).to.have.length(1);
+      for (const status of statuses) {
+        expect(status).to.be.oneOf([200, 409, 412]);
+      }
+    });
+  });
 });

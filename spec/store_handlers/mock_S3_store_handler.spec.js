@@ -55,3 +55,81 @@ describe('S3 store router with malformed backend ETags', function () {
     expect(response.get('ETag')).to.equal('W/"abc123"');
   });
 });
+
+describe('S3 store router conditional PUT', function () {
+  let originalSend;
+  let handler;
+  let storedETag;
+  let putInputs;
+  let putError;
+
+  before(function () {
+    configureLogger({ stdout: [], log_files: [] });
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'ListObjectsV2Command':
+          return {
+            Contents: storedETag ? [{ Key: 'remoteStorageBlob/cat/doc', ETag: storedETag }] : [],
+            IsTruncated: false
+          };
+        case 'PutObjectCommand':
+          putInputs.push(command.input);
+          if (putError) { throw putError; }
+          return { ETag: '"new-etag"' };
+        case 'DeleteObjectsCommand': return { Deleted: command.input.Delete.Objects };
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+  });
+
+  beforeEach(function () {
+    storedETag = undefined;
+    putInputs = [];
+    putError = undefined;
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  function putDoc (headers = {}) {
+    return callMiddleware(handler, {
+      method: 'PUT',
+      url: '/alice/cat/doc',
+      headers: { 'Content-Type': 'text/plain', 'Content-Length': 5, ...headers },
+      body: 'hello'
+    });
+  }
+
+  it('asks S3 to create a new document only if it does not exist', async function () {
+    const [, response] = await putDoc({ 'If-None-Match': '*' });
+
+    expect(response.statusCode).to.equal(201);
+    expect(putInputs).to.have.length(1);
+    expect(putInputs[0].IfNoneMatch).to.equal('*');
+    expect(putInputs[0].IfMatch).to.equal(undefined);
+  });
+
+  it('answers 409 once when S3 rejects the condition', async function () {
+    putError = Object.assign(new Error('At least one of the pre-conditions you specified did not hold'),
+      { name: 'PreconditionFailed', $metadata: { httpStatusCode: 412 } });
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const [, response, next] = await putDoc({ 'If-None-Match': '*' });
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      expect(response.statusCode).to.equal(409);
+      expect(response._getData()).to.equal('simultaneous upsert');
+      expect(next).not.to.have.been.called();
+      expect(unhandled).to.deep.equal([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});

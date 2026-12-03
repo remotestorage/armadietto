@@ -335,6 +335,8 @@ describe('S3 store router', function () {
     }
 
     it('creates a document for only one of simultaneous If-None-Match: * requests', async function () {
+      if (!process.env.S3_ENFORCES_CONDITIONAL_PUT) { this.skip(); }
+
       const results = await putAll(this.handler, `/${this.userIdConditional}/cond/create`, { 'If-None-Match': '*' });
 
       const statuses = results.map(([, res]) => res.statusCode);
@@ -345,6 +347,8 @@ describe('S3 store router', function () {
     });
 
     it('updates a document for only one of simultaneous If-Match requests', async function () {
+      if (!process.env.S3_ENFORCES_CONDITIONAL_PUT) { this.skip(); }
+
       const url = `/${this.userIdConditional}/cond/update`;
       const [, createRes] = await callMiddleware(this.handler, {
         method: 'PUT',

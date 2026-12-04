@@ -2,7 +2,14 @@
 
 Note: S3-compatible storage trades the strong consistency of a file system for durability and expandability, so this store only offers eventual consistency.
 
-Streaming Stores like this can only be used with the modular server.
+Streaming Stores like this can only be used with the Express (modular) server.
+
+## Conditional PUT support
+
+AWS S3 originally didn't enforce conditional PUTs, so when it receives a conditional PUT, the store router first runs a list command and handles the check itself.
+If the S3 implementation doesn't enforce conditional PUTs, this leaves a short window where simultaneous conditional PUTs can overwrite each other.
+
+The store router *always sends conditions* for PUT requests upstream, so if the S3 implementation enforces conditional PUTs (even if it formerly didn't), this window is automatically closed.
 
 ## Compatible S3 Implementations
 
@@ -11,6 +18,7 @@ Tested services include:
 ### AWS S3
 
 * Fully working
+* Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
 ### DigitalOcean Spaces
 
@@ -18,7 +26,8 @@ Tested services include:
 
 ### Scaleway Object Storage
 
-* Fully working
+* Returns some odd HTTP status codes, such as 403 for simultaneous PUTs, but appears to be fine in normal usage.
+* Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
 ### Garage
 
@@ -27,6 +36,7 @@ Tested services include:
 ### min.io (both self-hosted and cloud)
 
 * web console can't be used with this, and probably won't ever
+* Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
 
 ### OpenIO
@@ -37,12 +47,18 @@ Disrecommended — bugs can't be worked around
 
 ### Other S3-compatible implementations
 
-Run the Mocha test `spec/store_handlers/S3_store_handler.spec.js` with environment variables set.  (See next section.)
-
+Run the Mocha test `spec/store_handlers/S3_store_handler.spec.js` with environment variables set.  (See [Configuration](#configuration).)
+Try setting S3_ENFORCES_CONDITIONAL_PUT=true when testing.
 
 ## Configuration
 
-Configure the store router by passing to the constructor the endpoint (host name, and port if not 9000), access key (admin user name) and secret key (password). (If you don't pass any arguments, S3 will use the public account on `play.min.io`, where the documents & folders can be **read, altered and deleted** by anyone in the world! Also, the Min.IO browser can't list your documents or folders.) If you're using a AWS and a region other than `us-east-1`, include that as a fourth argument.  You can provide these however you like, but typically they are stored in these environment variables:
+Configure the store router by passing to the constructor the endpoint (host name, and port if not 9000), access key (admin user name) and secret key (password).
+
+If you don't pass any arguments, S3 will use the public account on `play.min.io`, where the documents & folders can be **read, altered and deleted** by anyone in the world! Also, the Min.IO browser can't list your documents or folders.
+
+If you're using AWS and a region other than `us-east-1`, include that as a fourth argument. Some other implementations also require a region.
+
+A custom startup script can provide these however you like, but typically they are stored in these environment variables:
 
 * S3_ENDPOINT
 * S3_ACCESS_KEY
@@ -62,7 +78,7 @@ const s3handler = new S3Handler({
 const app = require('../../lib/appFactory')({accountMgr: s3handler, storeRouter: s3handler, ...});
 ```
 
-HTTPS is used if the endpoint is not localhost.  If you must use http, you can include the scheme in the endpoint: `http://myhost.example.org`.
+HTTPS is used if the endpoint is not localhost.  If you must use http (which is seriously disreccomended), you can include the scheme in the endpoint: `http://myhost.example.org`.
 
 This one access key is used to create a bucket for each user.
 The bucket name is the id plus the suffix, if any.
@@ -83,21 +99,21 @@ Deleting a bucket, or all keys in a bucket that start with one of those two pref
 ### Folder cache blobs
 
 If blobs ("objects") are added, deleted, or changed, the ancestor folder cache blobs SHOULD be deleted.
-For example, if you add, delete or modify a blob with the key `remoteStorageBlob/foo/bar/spam`, you SHOULD delete (if they exist) the blobs  `remoteStorageBlob/foo/bar/`, `remoteStorageBlob/foo/` and `remoteStorageBlob/`.
-If those ancestor folder cache blobs are not immediately deleted, the changes to `remoteStorageBlob/foo/bar/spam` will not be visible in folder listings, and will not be synced to RS clients.  The changes *will* be visible if reading the document. That would cause unexpected behavior with RS apps.
+For example, if you use an admin tool to add, delete or modify a blob with the key `remoteStorageBlob/foo/bar/spam`, you SHOULD delete (if they exist) the blobs  `remoteStorageBlob/foo/bar/`, `remoteStorageBlob/foo/` and `remoteStorageBlob/`.
+If those ancestor folder cache blobs are not immediately deleted, the changes to `remoteStorageBlob/foo/bar/spam` will not be visible in folder listings, and will not be synced to RS clients.  The document changes *will* be visible if reading the document. That would cause unexpected behavior with RS apps.
 
 Backups MAY copy these blobs, but don't have to.
 Restores should *only* restore these blobs when doing a complete restore.
 
 #### Forbidden keys
 
-If a blob with the key `remoteStorageBlob/foo/bar/spam` exists, blobs with these keys SHOULD NOT exist: `remoteStorageBlob/foo/bar`, nor `remoteStorageBlob/foo`.
+If a blob with the key `remoteStorageBlob/foo/bar/spam` exists, blobs with these keys MUST NOT exist: `remoteStorageBlob/foo/bar`, nor `remoteStorageBlob/foo`.
 
 Integrations with other software that follow these rules will work properly with remoteStorage.
 
 ### Content-Type cache blobs
 
-When the setting of `folder_items_contain_type` in the config file is left at the default of `true`, the S3 store router also creates blobs to cache the Content-Type of documents, with keys such as `remoteStorageBlob/foo/bar/spam!application!2Fjson!3B!20charset!3DUTF-8`. The RegExp pattern is `/!(application|audio|font|image|model|text|video)!2F[A-Za-z0-9][A-Za-z0-9_.!'-]{0,100}$/`
+When the setting of `folder_items_contain_type` in the config file is left at the default of `true`, the S3 store router also creates zero-length blobs to cache the Content-Type of documents, with keys such as `remoteStorageBlob/foo/bar/spam!application!2Fjson!3B!20charset!3DUTF-8`. The RegExp pattern is `/!(application|audio|font|image|model|text|video)!2F[A-Za-z0-9][A-Za-z0-9_.!'-]{0,100}$/`
 These blobs SHOULD be ignored by integrations.  Backups MAY copy these blobs, but don't have to.
 They should only be restored when the associated document is restored.
 

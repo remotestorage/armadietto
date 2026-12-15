@@ -134,6 +134,61 @@ describe('S3 store router conditional PUT', function () {
   });
 });
 
+describe('S3 store router listing while a document is deleted', function () {
+  let originalSend;
+  let handler;
+
+  before(function () {
+    configureLogger({ stdout: [], log_files: [] });
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'ListObjectsV2Command':
+          return {
+            Contents: [
+              // the deleted document comes first, so the loop waits before handling its HEAD failure
+              { Key: 'remoteStorageBlob/cat/deleted', ETag: '"bbb"', Size: 4, LastModified: new Date() },
+              { Key: 'remoteStorageBlob/cat/kept', ETag: '"aaa"', Size: 4, LastModified: new Date() }
+            ],
+            IsTruncated: false
+          };
+        case 'HeadObjectCommand':
+          if (command.input.Key.endsWith('/deleted')) {
+            // what the SDK throws for a HEAD of a missing key: no body, so no error code
+            throw Object.assign(new Error('UnknownError'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+          }
+          return { ContentType: 'text/plain', ContentLength: 4, ETag: '"aaa"', LastModified: new Date() };
+        case 'PutObjectCommand': return { ETag: '"folder"' };
+        case 'DeleteObjectsCommand': return { Deleted: command.input.Delete.Objects };
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  it('omits a document deleted after it was listed, without an unhandled rejection', async function () {
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const folder = await handler.listFolder('alice', '/cat/', true, new Set());
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      expect(unhandled).to.deep.equal([]);
+      expect(Object.keys(folder.items)).to.deep.equal(['kept']);
+      expect(folder.items.kept['Content-Type']).to.equal('text/plain');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
 describe('S3 store router listing a folder with a sibling that extends its name', function () {
   let originalSend;
   let handler;

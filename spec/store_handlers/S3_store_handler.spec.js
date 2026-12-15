@@ -367,4 +367,64 @@ describe('S3 store router', function () {
       }
     });
   });
+
+  describe('Range requests over HTTP', function () {
+    const CONTENT = '0123456789';
+
+    before(async function () {
+      const username = 'automated-test-' + Math.round(Math.random() * Number.MAX_SAFE_INTEGER);
+      const user = await this.store.createUser({ username, contactURL: 'r@s.tt' }, new Set());
+      this.userIdRange = user.username;
+      const [, putRes] = await callMiddleware(this.handler, {
+        method: 'PUT',
+        url: `/${this.userIdRange}/range/digits`,
+        headers: { 'Content-Length': CONTENT.length, 'Content-Type': 'text/plain' },
+        body: CONTENT
+      });
+      expect(putRes.statusCode).to.equal(201);
+
+      const app = express();
+      app.set('folder_items_contain_type', true);
+      app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+      app.use(this.handler);
+      this.rangeServer = app.listen(0, '127.0.0.1');
+      await once(this.rangeServer, 'listening');
+      this.rangeUrl = `http://127.0.0.1:${this.rangeServer.address().port}/${this.userIdRange}/range/digits`;
+    });
+
+    after(async function () {
+      if (this.rangeServer) {
+        this.rangeServer.closeAllConnections();
+        await new Promise(resolve => this.rangeServer.close(resolve));
+      }
+      await deleteUsersLoggingFailures(this.accountMgr, [this.userIdRange]);
+    });
+
+    it('returns the whole document and announces byte ranges without a Range header', async function () {
+      const res = await fetch(this.rangeUrl);
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('Accept-Ranges')).to.equal('bytes');
+      expect(await res.text()).to.equal(CONTENT);
+    });
+
+    it('returns 206 with the requested bytes', async function () {
+      const res = await fetch(this.rangeUrl, { headers: { Range: 'bytes=2-5' } });
+      expect(res.status).to.equal(206);
+      expect(res.headers.get('Content-Range')).to.equal(`bytes 2-5/${CONTENT.length}`);
+      expect(res.headers.get('Content-Length')).to.equal('4');
+      expect(await res.text()).to.equal('2345');
+    });
+
+    it('returns 206 with the last bytes for a suffix range', async function () {
+      const res = await fetch(this.rangeUrl, { headers: { Range: 'bytes=-3' } });
+      expect(res.status).to.equal(206);
+      expect(res.headers.get('Content-Range')).to.equal(`bytes 7-9/${CONTENT.length}`);
+      expect(await res.text()).to.equal('789');
+    });
+
+    it('returns 416 for a range beyond the end of the document', async function () {
+      const res = await fetch(this.rangeUrl, { headers: { Range: 'bytes=100-200' } });
+      expect(res.status).to.equal(416);
+    });
+  });
 });

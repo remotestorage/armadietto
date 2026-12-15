@@ -45,6 +45,12 @@ describe('Web Finger (modular)', function () {
     expect(res).to.redirectTo(/^http:\/\/127.0.0.1:\d{1,5}\/signup$/);
   });
 
+  it('announces support for Range requests on GET', async function () {
+    const res = await chai.request(this.app).get('/.well-known/webfinger?resource=acct:darius@persia.gov');
+    expect(res).to.have.status(200);
+    expect(res.body.links[0].properties['http://tools.ietf.org/html/rfc7233']).to.equal('GET');
+  });
+
   it('advertises passkey management endpoint', async function () {
     const res = await chai.request(this.app).get('/.well-known/passkey-endpoints');
     expect(res).to.have.status(200);

@@ -133,3 +133,48 @@ describe('S3 store router conditional PUT', function () {
     }
   });
 });
+
+describe('S3 store router checksumMode', function () {
+  let originalSend;
+  let configs;
+
+  before(function () {
+    configureLogger({ stdout: [], log_files: [] });
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      configs.push(this.config);
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+  });
+
+  beforeEach(function () {
+    configs = [];
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  async function checksumSettings (options) {
+    s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid', ...options });
+    const config = configs[0];
+    return [await config.requestChecksumCalculation(), await config.responseChecksumValidation()];
+  }
+
+  it('keeps the SDK default checksums when checksumMode is not set', async function () {
+    expect(await checksumSettings({})).to.deep.equal(['WHEN_SUPPORTED', 'WHEN_SUPPORTED']);
+  });
+
+  it('only calculates and validates required checksums when checksumMode is WHEN_REQUIRED', async function () {
+    expect(await checksumSettings({ checksumMode: 'WHEN_REQUIRED' })).to.deep.equal(['WHEN_REQUIRED', 'WHEN_REQUIRED']);
+  });
+
+  it('rejects an unknown checksumMode', function () {
+    expect(() => s3StoreHandler({ endPoint: 'http://localhost:9000', checksumMode: 'NEVER' }))
+      .to.throw(/checksumMode must be one of WHEN_SUPPORTED, WHEN_REQUIRED/);
+  });
+});

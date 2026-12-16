@@ -34,7 +34,7 @@ describe('S3 store router', function () {
     // If the environment variables aren't set, tests are run using a shared public account on play.min.io
     const region = process.env.S3_REGION || 'us-east-1';
     console.info(`creating s3storeHandler with endpoint “${process.env.S3_ENDPOINT}”, accessKey “${process.env.S3_ACCESS_KEY}”, & region “${region}”`);
-    this.handler = s3storeHandler({ endPoint: process.env.S3_ENDPOINT, accessKey: process.env.S3_ACCESS_KEY, secretKey: process.env.S3_SECRET_KEY, region, userNameSuffix: this.USER_NAME_SUFFIX });
+    this.handler = s3storeHandler({ endPoint: process.env.S3_ENDPOINT, accessKey: process.env.S3_ACCESS_KEY, secretKey: process.env.S3_SECRET_KEY, region, checksumMode: process.env.S3_CHECKSUM_MODE || undefined, userNameSuffix: this.USER_NAME_SUFFIX });
     this.accountMgr = this.store = this.handler;
   });
 

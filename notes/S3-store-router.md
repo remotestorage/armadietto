@@ -38,6 +38,9 @@ Tested services include:
 * web console can't be used with this, and probably won't ever
 * Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
+### Silo (`pgsty/silo`, a min.io fork)
+
+* With the AWS SDK's default checksums, simultaneous conditional PUTs sometimes fail with `400 ExcessData` (seen on `RELEASE.2026-09-16T00-00-00Z`). Set S3_CHECKSUM_MODE=WHEN_REQUIRED to avoid this.
 
 ### OpenIO
 Disrecommended — bugs can't be worked around
@@ -49,6 +52,7 @@ Disrecommended — bugs can't be worked around
 
 Run the Mocha test `spec/store_handlers/S3_store_handler.spec.js` with environment variables set.  (See [Configuration](#configuration).)
 Try setting S3_ENFORCES_CONDITIONAL_PUT=true when testing.
+If PUTs fail with checksum or `aws-chunked` errors, try setting S3_CHECKSUM_MODE=WHEN_REQUIRED.
 
 ## Configuration
 
@@ -64,6 +68,9 @@ A custom startup script can provide these however you like, but typically they a
 * S3_ACCESS_KEY
 * S3_SECRET_KEY
 * S3_REGION
+* S3_CHECKSUM_MODE
+
+S3_CHECKSUM_MODE (the `checksumMode` constructor argument) is optional. By default the AWS SDK adds a CRC checksum to every upload and validates checksums on downloads (`WHEN_SUPPORTED`). Set it to `WHEN_REQUIRED` to send and check checksums only when an operation requires them, for implementations that mishandle the default. This gives up some integrity protection, so only set it if you need to.
 
 For AWS, you must also pass a fifth argument — a user name suffix so bucket names don't collide with other users. By default, this is a hyphen plus `conf.host_identity`, but you can set `conf.user_name_suffix` to override.
 

@@ -59,6 +59,7 @@ The following environment variables are read:
 * S3_ACCESS_KEY
 * S3_SECRET_KEY
 * S3_REGION [defaults to "`us-east-1`"]
+* S3_CHECKSUM_MODE [optional; set to `WHEN_REQUIRED` if your S3 implementation rejects the AWS SDK's default checksums. See [the S3 store router notes](S3-store-router.md#configuration).]
 * JWT_SECRET [defaults to `S3_SECRET_KEY`]
 * BOOTSTRAP_OWNER [set this to a URL or email address to create an OWNER account]
 * PORT [overrides `http.port` configuration file value]

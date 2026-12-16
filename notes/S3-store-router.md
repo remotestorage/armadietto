@@ -17,10 +17,11 @@ WebFinger announces Range support for GET (the `http://tools.ietf.org/html/rfc72
 
 * Only a single byte range (`bytes=2-5`, `bytes=2-` or `bytes=-3`) is passed to S3. AWS S3 doesn't support multiple ranges in one request, so the store router ignores any other `Range` (multiple ranges, other units, malformed values) and returns the whole document with `200`.
 * `If-Range` can't be evaluated by S3, so a request carrying it gets the whole document with `200`.
-* Folders ignore `Range`.
-* A range S3 reports as unsatisfiable returns `416`.
+* Folders and HEAD requests ignore `Range`.
+* A range S3 reports as unsatisfiable returns `416` with `Content-Range: bytes */<length>`.
 * `Accept-Ranges` is relayed from S3's response, so it's absent if the S3 implementation doesn't send it.
 * Whether S3 honors a valid single range is up to the implementation. Some ignore some forms of range and return the whole document.
+* The Range tests in `spec/store_handlers/S3_store_handler.spec.js` have passed against Silo (a MinIO fork). If they fail on another implementation, note it under that implementation below.
 
 ## Compatible S3 Implementations
 

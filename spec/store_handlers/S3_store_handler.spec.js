@@ -400,10 +400,11 @@ describe('S3 store router', function () {
       await deleteUsersLoggingFailures(this.accountMgr, [this.userIdRange]);
     });
 
-    it('returns the whole document and announces byte ranges without a Range header', async function () {
+    it('returns the whole document without a Range header', async function () {
       const res = await fetch(this.rangeUrl);
       expect(res.status).to.equal(200);
-      expect(res.headers.get('Accept-Ranges')).to.equal('bytes');
+      // relayed from S3, so absent if the S3 implementation doesn't send it
+      expect(res.headers.get('Accept-Ranges')).to.be.oneOf(['bytes', null]);
       expect(await res.text()).to.equal(CONTENT);
     });
 
@@ -422,9 +423,16 @@ describe('S3 store router', function () {
       expect(await res.text()).to.equal('789');
     });
 
+    it('ignores Range on HEAD', async function () {
+      const res = await fetch(this.rangeUrl, { method: 'HEAD', headers: { Range: 'bytes=2-5' } });
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('Content-Range')).to.equal(null);
+    });
+
     it('returns 416 for a range beyond the end of the document', async function () {
       const res = await fetch(this.rangeUrl, { headers: { Range: 'bytes=100-200' } });
       expect(res.status).to.equal(416);
+      expect(res.headers.get('Content-Range')).to.equal(`bytes */${CONTENT.length}`);
     });
   });
 });

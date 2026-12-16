@@ -6,6 +6,9 @@ const { S3Client } = require('@aws-sdk/client-s3');
 const s3StoreHandler = require('../../lib/routes/S3_store_router');
 const callMiddleware = require('../util/callMiddleware');
 const { configureLogger } = require('../../lib/logger');
+const express = require('express');
+const { once } = require('node:events');
+const { Readable } = require('node:stream');
 
 describe('S3 store router with malformed backend ETags', function () {
   const storedETag = 'W/ABC123';
@@ -135,9 +138,6 @@ describe('S3 store router conditional PUT', function () {
 });
 
 describe('S3 store router Range requests', function () {
-  const express = require('express');
-  const { once } = require('node:events');
-  const { Readable } = require('node:stream');
   let originalSend;
   let getInputs;
   let acceptRanges;
@@ -151,8 +151,16 @@ describe('S3 store router Range requests', function () {
       switch (command.constructor.name) {
         case 'CreateBucketCommand': return {};
         case 'ListBucketsCommand': return { Buckets: [] };
+        case 'HeadObjectCommand': return { ContentLength: 10, ETag: '"abc"' };
         case 'GetObjectCommand': {
           getInputs.push(command.input);
+          if (command.input.IfNoneMatch === '"abc"') {
+            throw Object.assign(new Error('Not Modified'), { name: '304', $metadata: { httpStatusCode: 304 } });
+          }
+          if (command.input.Range === 'bytes=100-200') {
+            throw Object.assign(new Error('The requested range is not satisfiable'),
+              { name: 'InvalidRange', $metadata: { httpStatusCode: 416 } });
+          }
           const ranged = Boolean(command.input.Range);
           return {
             Body: Readable.from([ranged ? '2345' : '0123456789']),
@@ -207,6 +215,24 @@ describe('S3 store router Range requests', function () {
     expect(res.status).to.equal(200);
     expect(await res.text()).to.equal('0123456789');
     expect(getInputs[0].Range).to.equal(undefined);
+  });
+
+  it('ignores Range on HEAD, since range handling is only defined for GET', async function () {
+    const res = await fetch(url, { method: 'HEAD', headers: { Range: 'bytes=2-5' } });
+    expect(res.status).to.equal(200);
+    expect(res.headers.get('Content-Range')).to.equal(null);
+    expect(getInputs[0].Range).to.equal(undefined);
+  });
+
+  it('answers 416 with the current length in Content-Range', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=100-200' } });
+    expect(res.status).to.equal(416);
+    expect(res.headers.get('Content-Range')).to.equal('bytes */10');
+  });
+
+  it('answers 304 when If-None-Match matches, even with a Range', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=2-5', 'If-None-Match': '"abc"' } });
+    expect(res.status).to.equal(304);
   });
 
   it('relays Accept-Ranges from S3', async function () {

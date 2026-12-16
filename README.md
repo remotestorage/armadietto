@@ -43,6 +43,7 @@ See the `notes` directory for [configuring a reverse proxy](notes/reverse-proxy-
 * Unauthorized clients are rate-limited; an authorized client may use all capacity to back up or restore quickly
 * Correctly handles If-None-Match with ETag [fix relative to Classic]
 * Returns empty listing for nonexistent folder [fix relative to Classic]
+* Supports single byte-range GETs (`Range` header), if the S3 implementation does; see [the S3 notes](./notes/S3-store-router.md#range-requests)
 * Implements recent spec: draft-dejong-remotestorage-22
 
 See [the Express-server-specific documentation](./notes/modular-server.md) for usage.

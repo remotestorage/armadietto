@@ -11,17 +11,17 @@ If the S3 implementation doesn't enforce conditional PUTs, this leaves a short w
 
 The store router *always sends conditions* for PUT requests upstream, so if the S3 implementation enforces conditional PUTs (even if it formerly didn't), this window is automatically closed.
 
-## Range requests
+## HTTP Range requests
 
-WebFinger announces Range support for GET (the `http://tools.ietf.org/html/rfc7233` property), but clients **can't depend on a range request succeeding**. They must also handle a `200` with the whole document. HTTP allows this.
+WebFinger announces Range support for GET (the `http://tools.ietf.org/html/rfc7233` property), but support for Range Requests (in GET request) is entirely dependent on the S3 implementation (most are documented to do so).
+Clients **can't depend on a range request succeeding**. They must also handle a `200` with the whole document. HTTP allows this.
 
-* Only a single byte range (`bytes=2-5`, `bytes=2-` or `bytes=-3`) is passed to S3. AWS S3 doesn't support multiple ranges in one request, so the store router ignores any other `Range` (multiple ranges, other units, malformed values) and returns the whole document with `200`.
+* Only a single byte range (`bytes=2-5`, `bytes=2-` or `bytes=-3`) is passed to S3. The AWS S3 SDK doesn't support multiple ranges in one request, and we don't currently know of an S3 implementation that supports that, so the store router ignores any other `Range` (multiple ranges, other units, malformed values) and returns the whole document with `200`.
 * `If-Range` can't be evaluated by S3, so a request carrying it gets the whole document with `200`.
 * Folders and HEAD requests ignore `Range`.
 * A range S3 reports as unsatisfiable returns `416` with `Content-Range: bytes */<length>`.
 * `Accept-Ranges` is relayed from S3's response, so it's absent if the S3 implementation doesn't send it.
 * Whether S3 honors a valid single range is up to the implementation. Some ignore some forms of range and return the whole document.
-* The Range tests in `spec/store_handlers/S3_store_handler.spec.js` have passed against Silo (a MinIO fork). If they fail on another implementation, note it under that implementation below.
 
 ## Compatible S3 Implementations
 
@@ -29,27 +29,34 @@ Tested services include:
 
 ### AWS S3
 
-* Fully working
+* Fully working, including Range Requests
 * Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
 ### DigitalOcean Spaces
 
-* Fully working
+* Fully working, including Range Requests
 
 ### Scaleway Object Storage
 
 * Returns some odd HTTP status codes, such as 403 for simultaneous PUTs, but appears to be fine in normal usage.
 * Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
+* supports Range Requests
 
 ### Garage
 
 * doesn't implement versioning (which would be nice for recovery)
+* otherwise full support, including Range Requests
+
+### Silo
+
+* Fully working, including Range Requests
+* Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
 
 ### min.io (both self-hosted and cloud)
 
 * web console can't be used with this, and probably won't ever
 * Enforces conditional PUTs (set S3_ENFORCES_CONDITIONAL_PUT=true when testing)
-
+* supports Range Requests
 
 ### OpenIO
 Disrecommended — bugs can't be worked around
@@ -61,6 +68,8 @@ Disrecommended — bugs can't be worked around
 
 Run the Mocha test `spec/store_handlers/S3_store_handler.spec.js` with environment variables set.  (See [Configuration](#configuration).)
 Try setting S3_ENFORCES_CONDITIONAL_PUT=true when testing.
+
+Please report results from your testing.
 
 ## Configuration
 

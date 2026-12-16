@@ -201,6 +201,18 @@ describe('S3 store router Range requests', function () {
     expect(getInputs[0].Range).to.equal('bytes=2-5');
   });
 
+  it('passes a single open-ended byte range to S3 and answers 206', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=3-' } });
+    expect(res.status).to.equal(206);
+    expect(getInputs[0].Range).to.equal('bytes=3-');
+  });
+
+  it('passes a single open-beginning byte range to S3 and answers 206', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=-6' } });
+    expect(res.status).to.equal(206);
+    expect(getInputs[0].Range).to.equal('bytes=-6');
+  });
+
   for (const range of ['bytes=0-1,4-5', 'items=0-1', 'bytes=abc']) {
     it(`ignores Range "${range}" and returns the whole document`, async function () {
       const res = await fetch(url, { headers: { Range: range } });

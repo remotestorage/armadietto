@@ -133,3 +133,94 @@ describe('S3 store router conditional PUT', function () {
     }
   });
 });
+
+describe('S3 store router Range requests', function () {
+  const express = require('express');
+  const { once } = require('node:events');
+  const { Readable } = require('node:stream');
+  let originalSend;
+  let getInputs;
+  let acceptRanges;
+  let server;
+  let url;
+
+  before(async function () {
+    configureLogger({ stdout: [], log_files: [] });
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand': {
+          getInputs.push(command.input);
+          const ranged = Boolean(command.input.Range);
+          return {
+            Body: Readable.from([ranged ? '2345' : '0123456789']),
+            ETag: '"abc"',
+            ContentType: 'text/plain',
+            ContentLength: ranged ? 4 : 10,
+            ContentRange: ranged ? 'bytes 2-5/10' : undefined,
+            AcceptRanges: acceptRanges
+          };
+        }
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    const app = express();
+    app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+    app.use(s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' }));
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    url = `http://127.0.0.1:${server.address().port}/alice/cat/doc`;
+  });
+
+  beforeEach(function () {
+    getInputs = [];
+    acceptRanges = 'bytes';
+  });
+
+  after(async function () {
+    S3Client.prototype.send = originalSend;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('passes a single byte range to S3 and answers 206', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=2-5' } });
+    expect(res.status).to.equal(206);
+    expect(res.headers.get('Content-Range')).to.equal('bytes 2-5/10');
+    expect(await res.text()).to.equal('2345');
+    expect(getInputs[0].Range).to.equal('bytes=2-5');
+  });
+
+  for (const range of ['bytes=0-1,4-5', 'items=0-1', 'bytes=abc']) {
+    it(`ignores Range "${range}" and returns the whole document`, async function () {
+      const res = await fetch(url, { headers: { Range: range } });
+      expect(res.status).to.equal(200);
+      expect(await res.text()).to.equal('0123456789');
+      expect(getInputs[0].Range).to.equal(undefined);
+    });
+  }
+
+  it('ignores Range when If-Range is sent, since S3 cannot evaluate it', async function () {
+    const res = await fetch(url, { headers: { Range: 'bytes=2-5', 'If-Range': '"abc"' } });
+    expect(res.status).to.equal(200);
+    expect(await res.text()).to.equal('0123456789');
+    expect(getInputs[0].Range).to.equal(undefined);
+  });
+
+  it('relays Accept-Ranges from S3', async function () {
+    const res = await fetch(url);
+    expect(res.status).to.equal(200);
+    expect(res.headers.get('Accept-Ranges')).to.equal('bytes');
+    await res.text();
+  });
+
+  it('omits Accept-Ranges when S3 does not send it', async function () {
+    acceptRanges = undefined;
+    const res = await fetch(url);
+    expect(res.status).to.equal(200);
+    expect(res.headers.get('Accept-Ranges')).to.equal(null);
+    await res.text();
+  });
+});

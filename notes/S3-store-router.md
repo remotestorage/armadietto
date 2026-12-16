@@ -11,6 +11,17 @@ If the S3 implementation doesn't enforce conditional PUTs, this leaves a short w
 
 The store router *always sends conditions* for PUT requests upstream, so if the S3 implementation enforces conditional PUTs (even if it formerly didn't), this window is automatically closed.
 
+## Range requests
+
+WebFinger announces Range support for GET (the `http://tools.ietf.org/html/rfc7233` property), but clients **can't depend on a range request succeeding**. They must also handle a `200` with the whole document. HTTP allows this.
+
+* Only a single byte range (`bytes=2-5`, `bytes=2-` or `bytes=-3`) is passed to S3. AWS S3 doesn't support multiple ranges in one request, so the store router ignores any other `Range` (multiple ranges, other units, malformed values) and returns the whole document with `200`.
+* `If-Range` can't be evaluated by S3, so a request carrying it gets the whole document with `200`.
+* Folders ignore `Range`.
+* A range S3 reports as unsatisfiable returns `416`.
+* `Accept-Ranges` is relayed from S3's response, so it's absent if the S3 implementation doesn't send it.
+* Whether S3 honors a valid single range is up to the implementation. Some ignore some forms of range and return the whole document.
+
 ## Compatible S3 Implementations
 
 Tested services include:

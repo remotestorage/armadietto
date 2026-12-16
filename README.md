@@ -43,6 +43,7 @@ See the `notes` directory for [configuring a reverse proxy](notes/reverse-proxy-
 * Unauthorized clients are rate-limited; an authorized client may use all capacity to back up or restore quickly
 * Correctly handles If-None-Match with ETag [fix relative to Classic]
 * Returns empty listing for nonexistent folder [fix relative to Classic]
+* Supports single byte-range GETs (`Range` header), if the S3 implementation does; see [the S3 notes](./notes/S3-store-router.md#range-requests) (Safari can play video files directly) Doesn't support `If-Range` requests, as the AWS SDK doesn't.
 * Implements recent spec: draft-dejong-remotestorage-22
 
 See [the Express-server-specific documentation](./notes/modular-server.md) for usage.
@@ -52,6 +53,7 @@ See [the Express-server-specific documentation](./notes/modular-server.md) for u
 * Stores user documents in server file system
 * Authenticates user with password
 * Longer history of production use
+* Doesn't support HTTP Range Requests (Safari refuses to play video files directly)
 * Bug: [restoring a backup of a non-existent file fails](https://github.com/remotestorage/armadietto/issues/164)
 * Doesn't fully implement [spec](https://github.com/remotestorage/spec/blob/main/release/draft-dejong-remotestorage-26.txt):
   * doesn't send the `Last-Modified` header

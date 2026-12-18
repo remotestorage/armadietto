@@ -29,6 +29,8 @@ require('./modular/m_storage_common.spec');
 require('./modular/admin.spec');
 require('./modular/protocols.spec');
 require('./modular/updateSessionPrivileges.spec');
+require('./modular/rejectIfOverloaded.spec');
+require('./modular/workloadLog.spec');
 
 // If a local S3 store isn't running and configured, tests are run using a shared public account on play.min.io
 // require('./streaming_stores/S3.spec');

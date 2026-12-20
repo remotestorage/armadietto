@@ -131,10 +131,18 @@ describe('OAuth (modular)', function () {
       expect(res.text).to.equal('error=invalid_request&error_description=Required%20parameter%20%22redirect_uri%22%20is%20missing');
     });
 
+    it('returns an error if redirect_uri is invalid', async function () {
+      this.auth_params.redirect_uri = 'not a url';
+      const res = await chai.request(this.app).get('/oauth/me').query(this.auth_params);
+      expect(res).to.have.status(400);
+      expect(res.text).to.equal('error=invalid_request&error_description=Parameter%20%22redirect_uri%22%20must%20be%20a%20valid%20URL');
+    });
+
     it('returns an error if client_id is missing', async function () {
       delete this.auth_params.client_id;
       const res = await chai.request(this.app).get('/oauth/me').query(this.auth_params);
-      expect(res).to.redirectTo('http://example.com/cb#error=invalid_request&error_description=Required%20parameter%20%22client_id%22%20is%20missing');
+      expect(res).to.have.status(400);
+      expect(res.text).to.equal('error=invalid_request&error_description=Required%20parameter%20%22client_id%22%20is%20missing');
     });
 
     it('returns an error if response_type is missing', async function () {

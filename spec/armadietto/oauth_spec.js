@@ -90,7 +90,8 @@ describe('OAuth', async function () {
     it('returns an error if client_id is missing', async function () {
       delete this.auth_params.client_id;
       const res = await get('/oauth/me', this.auth_params);
-      expect(res).to.redirectTo('http://example.com/cb#error=invalid_request&error_description=Required%20parameter%20%22client_id%22%20is%20missing');
+      expect(res).to.have.status(400);
+      expect(res.text).to.have.been.equal('error=invalid_request&error_description=Required%20parameter%20%22client_id%22%20is%20missing');
     });
 
     it('returns an error if response_type is missing', async function () {

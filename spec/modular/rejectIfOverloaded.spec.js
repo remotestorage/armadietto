@@ -173,7 +173,7 @@ describe('rejectIfOverloaded', function () {
     expect(res.statusCode).not.to.equal(503);
   });
 
-  describe('in the app', function () {
+  describe('healthcheck endpoint', function () {
     before(async function () {
       this.app = await require('../../lib/appFactory')({
         hostIdentity: 'autotest.org',
@@ -185,12 +185,32 @@ describe('rejectIfOverloaded', function () {
       this.app.locals.signup = false;
     });
 
-    it('answers healthchecks even when saturated', async function () {
-      stubProcessMonitor(SATURATED);
-      const res = await chai.request(this.app).get('/.well-known/host-meta.json?HEALTHCHECK');
+    it('reports health "ok" when the event loop is ok', async function () {
+      stubProcessMonitor(OK);
+      const res = await chai.request(this.app).get('/health');
 
       expect(res).to.have.status(200);
-      expect(res).to.be.json;
+      expect(res).to.have.header('Content-Type', /^text\/plain/);
+      expect(res).to.have.header('Cache-Control', 'no-store');
+      expect(res.text).to.equal('ok');
+    });
+
+    it('reports health "blocked" with status 200 when the event loop is blocked', async function () {
+      stubProcessMonitor(BLOCKED);
+      const res = await chai.request(this.app).get('/health');
+
+      expect(res).to.have.status(200);
+      expect(res).to.have.header('Content-Type', /^text\/plain/);
+      expect(res.text).to.equal('blocked');
+    });
+
+    it('reports health "saturated" with status 503 when the event loop is saturated', async function () {
+      stubProcessMonitor(SATURATED);
+      const res = await chai.request(this.app).get('/health');
+
+      expect(res).to.have.status(503);
+      expect(res).to.have.header('Content-Type', /^text\/plain/);
+      expect(res.text).to.equal('saturated');
     });
 
     it('rejects storage requests when saturated', async function () {

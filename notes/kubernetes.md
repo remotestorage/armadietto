@@ -54,6 +54,8 @@ It lives in the namespace `haproxy-controller`.
     3. Set `S3_ENDPOINT`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` (and `S3_REGION` if necessary) to point to your S3-compatible storage.
     4. Set `BOOTSTRAP_OWNER` to correspond to an administrator account.
     5. Set both instances of `secretName` to a name related to Armadietto and/or your hostname.
+    6. The `/health` endpoint returns status 503 when Armadietto is saturated, the so `readinessProbe` `failureThreshold` should be 1, so requests aren't sent to that instance.
+    7. Armadietto can normally recover from saturation on its own, so the `livenessProbe` shouldn't restart the container unless `/health` returns status 503 continuously for 5–10 minutes.
 
 2. Run `kubectl apply -f armadietto.yaml` to create the Kubernetes resources.
 3. Run `kubectl rollout status deploy armadietto` to follow the progress of deployment.

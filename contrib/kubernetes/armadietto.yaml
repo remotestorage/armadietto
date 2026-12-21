@@ -99,17 +99,17 @@ spec:
           readinessProbe:
             httpGet:
               port: 8000
-              path: /.well-known/host-meta.json?READINESS_PROBE   # distinctive to Armadietto
-            initialDelaySeconds: 1   # > min startup time
+              path: /health?READINESS_PROBE   # returns 503 when saturated
+            initialDelaySeconds: 6   # > event loop monitor resolution
             periodSeconds: 13   # not multiple of 2 nor 5
-            failureThreshold: 4   # period * threshold > S3 max response time
+            failureThreshold: 1   # 503=>saturated, immediately stop forwarding requests
           livenessProbe: # an imprecise test, so is very conservative
             httpGet:
               port: 8000
-              path: /.well-known/host-meta.json?LIVENESS_PROBE   # distinctive to Armadietto
+              path: /health?LIVENESS_PROBE
             initialDelaySeconds: 60   # > max startup time
             periodSeconds: 13   # not multiple of 2 nor 5
-            failureThreshold: 15
+            failureThreshold: 24   # 24 * 13s > 5 min of saturated
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:

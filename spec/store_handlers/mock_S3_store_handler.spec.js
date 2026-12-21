@@ -7,7 +7,9 @@ const s3StoreHandler = require('../../lib/routes/S3_store_router');
 const callMiddleware = require('../util/callMiddleware');
 const express = require('express');
 const { once } = require('node:events');
+const { mock } = require('node:test');
 const { Readable } = require('node:stream');
+const { configureLogger, getLogger } = require('../../lib/logger');
 
 describe('S3 store router with malformed backend ETags', function () {
   const storedETag = 'W/ABC123';
@@ -534,5 +536,160 @@ describe('S3 store router cap on concurrent document GETs & PUTs', function () {
       expect(workload.message).to.equal('S3 sockets: 0/50 in use, 0 idle, 0 requests waiting; document GETs & PUTs: 45/45, 2 waiting');
       controller.abort();
     });
+  });
+});
+
+describe('S3 store router pausing when S3 says SlowDown', function () {
+  this.timeout(60_000);
+
+  let originalSend;
+  let originalRandom;
+  let handler;
+  /** Set true to defer the failure of each mock S3 request. */
+  let holdGets = false;
+  /** An array of functions. When each function is called, it fails a previous mock S3 request. */
+  let heldGets;
+  let logger;
+
+  function slowDownError () {
+    return Object.assign(new Error('Please reduce your request rate.'),
+      { name: 'SlowDown', Code: 'SlowDown', $metadata: { httpStatusCode: 503 } });
+  }
+
+  /** Lets pending promise callbacks run. setImmediate isn't mocked, so this doesn't advance the mock clock. */
+  function flush () {
+    return new Promise(resolve => setImmediate(resolve));
+  }
+
+  /** Advances the mock clock, then lets the promise callbacks triggered by the timers run. */
+  async function advance (ms) {
+    mock.timers.tick(ms);
+    await flush();
+  }
+
+  /**
+   * Advances the mock clock in 100 ms steps (the interval at which callMiddleware checks
+   * for the end of the response) until the promise settles.
+   */
+  async function settle (promise) {
+    let isSettled = false;
+    promise.then(() => { isSettled = true; }, () => { isSettled = true; });
+    for (let i = 0; i < 100; ++i) {
+      await flush();
+      if (isSettled) { return promise; }
+      mock.timers.tick(100);
+    }
+    throw new Error('promise did not settle within 10 simulated seconds');
+  }
+
+  function getDoc (name = 'doc') {
+    return callMiddleware(handler, { method: 'GET', url: `/alice/cat/${name}` });
+  }
+
+  function warningMessages () {
+    return logger.warning.__spy.calls.map(args => args[0]).filter(msg => msg.startsWith('pauseS3Requests:'));
+  }
+
+  function numTimesAllS3PausesEnded () {
+    return logger.notice.__spy.calls.filter(args => /^S3 pause ended: 0 pauses/.test(args[0])).length;
+  }
+
+  before(function () {
+    if (!getLogger()) {
+      configureLogger({ log_dir: './test-log', stdout: [], log_files: ['debug'] });
+    }
+    logger = getLogger();
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand':
+          if (holdGets) {
+            // fails only when the test says so, so several requests can be at S3 at once
+            return new Promise((resolve, reject) => heldGets.push(() => reject(slowDownError())));
+          }
+          throw slowDownError();
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+  });
+
+  beforeEach(function () {
+    heldGets = [];
+    holdGets = false;
+    // removes the jitter, so pause lengths are predictable: the initial pause is exactly 1 second
+    originalRandom = Math.random;
+    Math.random = () => 0.5;
+    mock.timers.enable({ apis: ['setTimeout'] });
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+    chai.spy.on(logger, ['warning', 'notice']);
+  });
+
+  afterEach(function () {
+    chai.spy.restore(logger);
+    mock.timers.reset();
+    Math.random = originalRandom;
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  it('logs a warning, answers 429 & doubles the next pause, when S3 says SlowDown while not paused', async function () {
+    const [, response] = await settle(getDoc());
+
+    expect(response.statusCode).to.equal(429);
+    expect(response.get('Retry-After')).to.equal('2');
+    expect(warningMessages()).to.deep.equal(['pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s']);
+
+    const [, rejected] = await settle(getDoc());
+    expect(rejected.statusCode).to.equal(503);
+    expect(numTimesAllS3PausesEnded()).to.equal(0);
+
+    await advance(1000);
+    expect(numTimesAllS3PausesEnded()).to.equal(1);
+
+    const [, response2] = await settle(getDoc());
+    expect(response2.statusCode).to.equal(429);
+    // 1001 ms × 2 = 2002 ms
+    expect(response2.get('Retry-After')).to.equal('4');
+    expect(warningMessages()).to.deep.equal([
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s',
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 2.002s'
+    ]);
+
+    await advance(2002);
+    expect(numTimesAllS3PausesEnded()).to.equal(2);
+  });
+
+  it('lengthens the next pause only once, when S3 says SlowDown to several requests at once', async function () {
+    holdGets = true;
+    const responses = Promise.all([getDoc('doc1'), getDoc('doc2'), getDoc('doc3')]);
+    await flush();
+    expect(heldGets).to.have.length(3);
+    for (const fail of heldGets) { fail(); }
+
+    for (const [, response] of await settle(responses)) {
+      expect(response.statusCode).to.equal(429);
+    }
+    expect(warningMessages()).to.deep.equal([
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s',
+      'pauseS3Requests: numS3Pauses: 2   s3PauseMs: 1.001s',
+      'pauseS3Requests: numS3Pauses: 3   s3PauseMs: 1.002s'
+    ]);
+
+    await advance(1002);
+    expect(numTimesAllS3PausesEnded()).to.equal(1);
+
+    holdGets = false;
+    const [, response2] = await settle(getDoc());
+    expect(response2.statusCode).to.equal(429);
+    // doubled once (1003 ms × 2), not three times (8024 ms)
+    expect(warningMessages().at(-1)).to.equal('pauseS3Requests: numS3Pauses: 1   s3PauseMs: 2.006s');
+    expect(response2.get('Retry-After')).to.equal('4');
+
+    await advance(2006);
+    expect(numTimesAllS3PausesEnded()).to.equal(2);
   });
 });

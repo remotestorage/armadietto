@@ -313,6 +313,110 @@ describe('S3 store router folder/document conflict on GET', function () {
   });
 });
 
+describe('S3 store router GET error after S3 returned a Body', function () {
+  let originalSend;
+  /** An array of Readables. */
+  let bodies;
+  let storedContentType;
+  let server;
+  let url;
+
+  before(async function () {
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand': {
+          // Like a real S3 response body, this never ends unless it is read or destroyed,
+          // so leaving it alone would keep its S3 socket checked out of the pool.
+          const Body = new Readable({ read () {} });
+          bodies.push(Body);
+          return { Body, ETag: '"abc"', ContentType: storedContentType, ContentLength: 1_000_000 };
+        }
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    const app = express();
+    app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+    app.use(s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' }));
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    url = `http://127.0.0.1:${server.address().port}/alice/cat/doc`;
+  });
+
+  beforeEach(function () {
+    bodies = [];
+    storedContentType = 'text/plain';
+  });
+
+  afterEach(function () {
+    for (const body of bodies) { body.destroy(); }
+  });
+
+  after(async function () {
+    S3Client.prototype.send = originalSend;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('destroys the S3 Body & answers 502 when setting the response headers throws', async function () {
+    // Node rejects a header value containing a newline, so res.set() throws before pipeline() starts.
+    storedContentType = 'text/plain\nX-Injected: true';
+
+    const res = await fetch(url);
+
+    expect(res.status).to.equal(502);
+    expect(res.headers.get('X-Injected')).to.equal(null);
+    expect(bodies).to.have.length(1);
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  it('destroys the S3 Body & closes the connection when the S3 Body errors before sending anything', async function () {
+    const resPromise = fetch(url);
+    await waitUntil(() => bodies.length === 1);
+    bodies[0].destroy(Object.assign(new Error('socket timed out'), { name: 'TimeoutError' }));
+
+    // pipeline() destroys the response when its source errors, so no status can be sent
+    let fetchErr;
+    try {
+      await resPromise;
+    } catch (err) {
+      fetchErr = err;
+    }
+    expect(fetchErr).to.be.an('error');
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  /** tests the `if (res.headersSent) {` branch at line 218 */
+  it('destroys the S3 Body & cuts off the response when the S3 Body errors mid-stream', async function () {
+    const res = await new Promise((resolve, reject) => {
+      fetch(url).then(resolve, reject);
+      waitUntil(() => bodies.length === 1).then(() => bodies[0].push('partial'), reject);
+    });
+    expect(res.status).to.equal(200);
+
+    bodies[0].destroy(new Error('socket reset'));
+
+    let readErr;
+    try {
+      await res.text();
+    } catch (err) {
+      readErr = err;
+    }
+    expect(readErr).to.be.an('error');
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  async function waitUntil (condition, timeoutMs = 3000) {
+    const start = Date.now();
+    while (!condition()) {
+      if (Date.now() - start > timeoutMs) { throw new Error('timed out waiting for condition'); }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+});
+
 describe('S3 store router cap on concurrent document GETs & PUTs', function () {
   const MAX_DOCUMENT_TRANSFERS = 45;
   let originalSend;

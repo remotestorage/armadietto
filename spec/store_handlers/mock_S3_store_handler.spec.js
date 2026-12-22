@@ -5,10 +5,11 @@ chai.use(require('chai-spies'));
 const { S3Client } = require('@aws-sdk/client-s3');
 const s3StoreHandler = require('../../lib/routes/S3_store_router');
 const callMiddleware = require('../util/callMiddleware');
-const { configureLogger } = require('../../lib/logger');
 const express = require('express');
 const { once } = require('node:events');
+const { mock } = require('node:test');
 const { Readable } = require('node:stream');
+const { configureLogger, getLogger } = require('../../lib/logger');
 
 describe('S3 store router with malformed backend ETags', function () {
   const storedETag = 'W/ABC123';
@@ -16,7 +17,6 @@ describe('S3 store router with malformed backend ETags', function () {
   let handler;
 
   before(function () {
-    configureLogger({ stdout: [], log_files: [] });
     originalSend = S3Client.prototype.send;
     S3Client.prototype.send = async function (command) {
       switch (command.constructor.name) {
@@ -67,7 +67,6 @@ describe('S3 store router conditional PUT', function () {
   let putError;
 
   before(function () {
-    configureLogger({ stdout: [], log_files: [] });
     originalSend = S3Client.prototype.send;
     S3Client.prototype.send = async function (command) {
       switch (command.constructor.name) {
@@ -145,7 +144,6 @@ describe('S3 store router Range requests', function () {
   let url;
 
   before(async function () {
-    configureLogger({ stdout: [], log_files: [] });
     originalSend = S3Client.prototype.send;
     S3Client.prototype.send = async function (command) {
       switch (command.constructor.name) {
@@ -260,5 +258,542 @@ describe('S3 store router Range requests', function () {
     expect(res.status).to.equal(200);
     expect(res.headers.get('Accept-Ranges')).to.equal(null);
     await res.text();
+  });
+});
+
+describe('S3 store router folder/document conflict on GET', function () {
+  let originalSend;
+  let handler;
+  let bodies;
+  let storedContentType;
+
+  before(function () {
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand': {
+          // Like a real S3 response body, this never ends unless it is read or destroyed,
+          // so leaving it alone would keep its S3 socket checked out of the pool.
+          const Body = new Readable({ read () {} });
+          bodies.push(Body);
+          return { Body, ETag: '"abc"', ContentType: storedContentType, ContentLength: 1_000_000 };
+        }
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+  });
+
+  beforeEach(function () {
+    bodies = [];
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  it('destroys the S3 Body when a document request finds a folder', async function () {
+    storedContentType = 'application/ld+json';
+    const [, response] = await callMiddleware(handler, { method: 'GET', url: '/alice/cat/doc' });
+
+    expect(response.statusCode).to.equal(409);
+    expect(bodies).to.have.length(1);
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  it('destroys the S3 Body when a folder request finds a document', async function () {
+    storedContentType = 'text/plain';
+    const [, response] = await callMiddleware(handler, { method: 'GET', url: '/alice/cat/' });
+
+    expect(response.statusCode).to.equal(409);
+    expect(bodies).to.have.length(1);
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+});
+
+describe('S3 store router GET error after S3 returned a Body', function () {
+  let originalSend;
+  /** An array of Readables. */
+  let bodies;
+  let storedContentType;
+  let server;
+  let url;
+
+  before(async function () {
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand': {
+          // Like a real S3 response body, this never ends unless it is read or destroyed,
+          // so leaving it alone would keep its S3 socket checked out of the pool.
+          const Body = new Readable({ read () {} });
+          bodies.push(Body);
+          return { Body, ETag: '"abc"', ContentType: storedContentType, ContentLength: 1_000_000 };
+        }
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    const app = express();
+    app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+    app.use(s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' }));
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    url = `http://127.0.0.1:${server.address().port}/alice/cat/doc`;
+  });
+
+  beforeEach(function () {
+    bodies = [];
+    storedContentType = 'text/plain';
+  });
+
+  afterEach(function () {
+    for (const body of bodies) { body.destroy(); }
+  });
+
+  after(async function () {
+    S3Client.prototype.send = originalSend;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  it('destroys the S3 Body & answers 502 when setting the response headers throws', async function () {
+    // Node rejects a header value containing a newline, so res.set() throws before pipeline() starts.
+    storedContentType = 'text/plain\nX-Injected: true';
+
+    const res = await fetch(url);
+
+    expect(res.status).to.equal(502);
+    expect(res.headers.get('X-Injected')).to.equal(null);
+    expect(bodies).to.have.length(1);
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  it('destroys the S3 Body & closes the connection when the S3 Body errors before sending anything', async function () {
+    const resPromise = fetch(url);
+    await waitUntil(() => bodies.length === 1);
+    bodies[0].destroy(Object.assign(new Error('socket timed out'), { name: 'TimeoutError' }));
+
+    // pipeline() destroys the response when its source errors, so no status can be sent
+    let fetchErr;
+    try {
+      await resPromise;
+    } catch (err) {
+      fetchErr = err;
+    }
+    expect(fetchErr).to.be.an('error');
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  /** tests the `if (res.headersSent) {` branch at line 218 */
+  it('destroys the S3 Body & cuts off the response when the S3 Body errors mid-stream', async function () {
+    const res = await new Promise((resolve, reject) => {
+      fetch(url).then(resolve, reject);
+      waitUntil(() => bodies.length === 1).then(() => bodies[0].push('partial'), reject);
+    });
+    expect(res.status).to.equal(200);
+
+    bodies[0].destroy(new Error('socket reset'));
+
+    let readErr;
+    try {
+      await res.text();
+    } catch (err) {
+      readErr = err;
+    }
+    expect(readErr).to.be.an('error');
+    expect(bodies[0].destroyed).to.equal(true);
+  });
+
+  async function waitUntil (condition, timeoutMs = 3000) {
+    const start = Date.now();
+    while (!condition()) {
+      if (Date.now() - start > timeoutMs) { throw new Error('timed out waiting for condition'); }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+});
+
+describe('S3 store router cap on concurrent document GETs & PUTs', function () {
+  const MAX_DOCUMENT_TRANSFERS = 45;
+  let originalSend;
+  let bodies;
+  let puts;
+  let server;
+  let baseUrl;
+  let handler;
+
+  before(async function () {
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand': {
+          // never ends until the test ends it, like a download to a client that has stopped reading
+          const Body = new Readable({ read () {} });
+          bodies.push(Body);
+          return { Body, ETag: '"abc"', ContentType: 'text/plain', ContentLength: 1 };
+        }
+        case 'ListObjectsV2Command': return { Contents: [], IsTruncated: false };
+        case 'DeleteObjectsCommand': return { Deleted: [] };
+        case 'PutObjectCommand':
+          // never completes until the test completes it, like an upload from a slow client
+          return new Promise((resolve, reject) => {
+            puts.push({ input: command.input, succeed: () => resolve({ ETag: '"new"' }), fail: reject });
+          });
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+    const app = express();
+    app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+    app.use(handler);
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    baseUrl = `http://127.0.0.1:${server.address().port}/alice/cat/`;
+  });
+
+  beforeEach(function () {
+    bodies = [];
+    puts = [];
+  });
+
+  afterEach(async function () {
+    chai.spy.restore();
+    for (const body of bodies) { body.destroy(); }
+    for (const put of puts) { put.fail(new Error('test over')); }
+    server.closeAllConnections();
+    await pause(100); // lets the handlers release their slots
+  });
+
+  after(async function () {
+    S3Client.prototype.send = originalSend;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  function pause (ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  async function waitFor (condition, timeoutMs = 3000) {
+    const start = Date.now();
+    while (!condition()) {
+      if (Date.now() - start > timeoutMs) { throw new Error('timed out waiting for condition'); }
+      await pause(10);
+    }
+  }
+
+  function getDocs (num, signal) {
+    return Array.from({ length: num },
+      (_, i) => fetch(baseUrl + `doc${i}`, { signal }).catch(() => {}));
+  }
+
+  function putDocs (num, signal, prefix = 'put') {
+    return Array.from({ length: num },
+      (_, i) => fetch(baseUrl + `${prefix}${i}`, { method: 'PUT', body: 'hello', headers: { 'Content-Type': 'text/plain' }, signal })
+        .catch(() => {}));
+  }
+
+  it('makes a document PUT wait while GETs use all the slots', async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+    const putResponse = putDocs(1, controller.signal)[0];
+    await pause(200);
+    expect(puts).to.have.length(0);
+
+    bodies[0].push('x');
+    bodies[0].push(null);
+    await waitFor(() => puts.length === 1);
+    puts[0].succeed();
+    expect((await putResponse).status).to.equal(201);
+    controller.abort();
+  });
+
+  it('makes a document GET wait while PUTs use all the slots', async function () {
+    const controller = new AbortController();
+    putDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => puts.length === MAX_DOCUMENT_TRANSFERS);
+
+    getDocs(1, controller.signal);
+    await pause(200);
+    expect(bodies).to.have.length(0);
+
+    puts[0].succeed();
+    await waitFor(() => bodies.length === 1);
+    controller.abort();
+  });
+
+  it('releases the slot when a document PUT fails', async function () {
+    const controller = new AbortController();
+    putDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => puts.length === MAX_DOCUMENT_TRANSFERS);
+    putDocs(1, controller.signal, 'waiting');
+    await pause(200);
+    expect(puts).to.have.length(MAX_DOCUMENT_TRANSFERS);
+
+    puts[0].fail(Object.assign(new Error('Internal Error'), { name: 'InternalError', $metadata: { httpStatusCode: 500 } }));
+    await waitFor(() => puts.length === MAX_DOCUMENT_TRANSFERS + 1);
+    expect(puts.at(-1).input.Key).to.match(/waiting0$/);
+    controller.abort();
+  });
+
+  it('does not count a PUT rejected before reaching S3 against the cap', async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+    const res = await fetch(baseUrl + 'subfolder/', { method: 'PUT', body: 'hello', signal: controller.signal });
+    expect(res.status).to.equal(409);
+    controller.abort();
+  });
+
+  it(`streams at most ${MAX_DOCUMENT_TRANSFERS} document bodies at once, then starts the next when one finishes`, async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS + 1, controller.signal);
+
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+    await pause(200);
+    expect(bodies).to.have.length(MAX_DOCUMENT_TRANSFERS);
+
+    bodies[0].push('x');
+    bodies[0].push(null);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS + 1);
+    controller.abort();
+  });
+
+  it('does not count folder GETs against the cap', async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+    fetch(baseUrl + 'subfolder/', { signal: controller.signal }).catch(() => {});
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS + 1);
+    controller.abort();
+  });
+
+  it('skips S3 for a client that disconnected while waiting', async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+    const waitingController = new AbortController();
+    fetch(baseUrl + 'impatient', { signal: waitingController.signal }).catch(() => {});
+    await pause(100);
+    waitingController.abort();
+    await pause(100);
+
+    bodies[0].push('x');
+    bodies[0].push(null);
+    await pause(200);
+    expect(bodies).to.have.length(MAX_DOCUMENT_TRANSFERS);
+    controller.abort();
+  });
+
+  it('releases the slot when the S3 Body errors', async function () {
+    const controller = new AbortController();
+    getDocs(MAX_DOCUMENT_TRANSFERS + 1, controller.signal);
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+    bodies[0].destroy(new Error('socket timed out'));
+    await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS + 1);
+    controller.abort();
+  });
+
+  describe('workload', function () {
+    it('is info level when idle', function () {
+      const workload = handler.workload();
+
+      expect(workload.level).to.equal('info');
+      expect(workload.message).to.equal('S3 sockets: 0/50 in use, 0 idle, 0 requests waiting; document GETs & PUTs: 0/45, 0 waiting');
+      expect(workload.stats).to.deep.equal({ inUse: 0, idle: 0, waitingForSocket: 0, documentTransfers: 0, waitingForDocumentSlot: 0 });
+    });
+
+    it(`is notice level when all ${MAX_DOCUMENT_TRANSFERS} document-transfer slots are in use`, async function () {
+      const controller = new AbortController();
+      getDocs(MAX_DOCUMENT_TRANSFERS, controller.signal);
+      await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+
+      const workload = handler.workload();
+
+      expect(workload.level).to.equal('notice');
+      expect(workload.stats.documentTransfers).to.equal(MAX_DOCUMENT_TRANSFERS);
+      expect(workload.stats.waitingForDocumentSlot).to.equal(0);
+      controller.abort();
+    });
+
+    it('is warning level when document transfers are waiting for a slot', async function () {
+      const controller = new AbortController();
+      getDocs(MAX_DOCUMENT_TRANSFERS + 2, controller.signal);
+      await waitFor(() => bodies.length === MAX_DOCUMENT_TRANSFERS);
+      await pause(100);
+
+      const workload = handler.workload();
+
+      expect(workload.level).to.equal('warning');
+      expect(workload.message).to.equal('S3 sockets: 0/50 in use, 0 idle, 0 requests waiting; document GETs & PUTs: 45/45, 2 waiting');
+      controller.abort();
+    });
+  });
+});
+
+describe('S3 store router pausing when S3 says SlowDown', function () {
+  this.timeout(60_000);
+
+  let originalSend;
+  let originalRandom;
+  let handler;
+  /** Set true to defer the failure of each mock S3 request. */
+  let holdGets = false;
+  /** An array of functions. When each function is called, it fails a previous mock S3 request. */
+  let heldGets;
+  let logger;
+
+  function slowDownError () {
+    return Object.assign(new Error('Please reduce your request rate.'),
+      { name: 'SlowDown', Code: 'SlowDown', $metadata: { httpStatusCode: 503 } });
+  }
+
+  /** Lets pending promise callbacks run. setImmediate isn't mocked, so this doesn't advance the mock clock. */
+  function flush () {
+    return new Promise(resolve => setImmediate(resolve));
+  }
+
+  /** Advances the mock clock, then lets the promise callbacks triggered by the timers run. */
+  async function advance (ms) {
+    mock.timers.tick(ms);
+    await flush();
+  }
+
+  /**
+   * Advances the mock clock in 100 ms steps (the interval at which callMiddleware checks
+   * for the end of the response) until the promise settles.
+   */
+  async function settle (promise) {
+    let isSettled = false;
+    promise.then(() => { isSettled = true; }, () => { isSettled = true; });
+    for (let i = 0; i < 100; ++i) {
+      await flush();
+      if (isSettled) { return promise; }
+      mock.timers.tick(100);
+    }
+    throw new Error('promise did not settle within 10 simulated seconds');
+  }
+
+  function getDoc (name = 'doc') {
+    return callMiddleware(handler, { method: 'GET', url: `/alice/cat/${name}` });
+  }
+
+  function warningMessages () {
+    return logger.warning.__spy.calls.map(args => args[0]).filter(msg => msg.startsWith('pauseS3Requests:'));
+  }
+
+  function numTimesAllS3PausesEnded () {
+    return logger.notice.__spy.calls.filter(args => /^S3 pause ended: 0 pauses/.test(args[0])).length;
+  }
+
+  before(function () {
+    if (!getLogger()) {
+      configureLogger({ log_dir: './test-log', stdout: [], log_files: ['debug'] });
+    }
+    logger = getLogger();
+    originalSend = S3Client.prototype.send;
+    S3Client.prototype.send = async function (command) {
+      switch (command.constructor.name) {
+        case 'CreateBucketCommand': return {};
+        case 'ListBucketsCommand': return { Buckets: [] };
+        case 'GetObjectCommand':
+          if (holdGets) {
+            // fails only when the test says so, so several requests can be at S3 at once
+            return new Promise((resolve, reject) => heldGets.push(() => reject(slowDownError())));
+          }
+          throw slowDownError();
+        default: throw new Error(`Unexpected command: ${command.constructor.name}`);
+      }
+    };
+  });
+
+  beforeEach(function () {
+    heldGets = [];
+    holdGets = false;
+    // removes the jitter, so pause lengths are predictable: the initial pause is exactly 1 second
+    originalRandom = Math.random;
+    Math.random = () => 0.5;
+    mock.timers.enable({ apis: ['setTimeout'] });
+    handler = s3StoreHandler({ endPoint: 'http://localhost:9000', userNameSuffix: '-test.invalid' });
+    chai.spy.on(logger, ['warning', 'notice']);
+  });
+
+  afterEach(function () {
+    chai.spy.restore(logger);
+    mock.timers.reset();
+    Math.random = originalRandom;
+  });
+
+  after(function () {
+    S3Client.prototype.send = originalSend;
+  });
+
+  it('logs a warning, answers 429 & doubles the next pause, when S3 says SlowDown while not paused', async function () {
+    const [, response] = await settle(getDoc());
+
+    expect(response.statusCode).to.equal(429);
+    expect(response.get('Retry-After')).to.equal('2');
+    expect(warningMessages()).to.deep.equal(['pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s']);
+
+    const [, rejected] = await settle(getDoc());
+    expect(rejected.statusCode).to.equal(503);
+    expect(numTimesAllS3PausesEnded()).to.equal(0);
+
+    await advance(1000);
+    expect(numTimesAllS3PausesEnded()).to.equal(1);
+
+    const [, response2] = await settle(getDoc());
+    expect(response2.statusCode).to.equal(429);
+    // 1001 ms × 2 = 2002 ms
+    expect(response2.get('Retry-After')).to.equal('4');
+    expect(warningMessages()).to.deep.equal([
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s',
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 2.002s'
+    ]);
+
+    await advance(2002);
+    expect(numTimesAllS3PausesEnded()).to.equal(2);
+  });
+
+  it('lengthens the next pause only once, when S3 says SlowDown to several requests at once', async function () {
+    holdGets = true;
+    const responses = Promise.all([getDoc('doc1'), getDoc('doc2'), getDoc('doc3')]);
+    await flush();
+    expect(heldGets).to.have.length(3);
+    for (const fail of heldGets) { fail(); }
+
+    for (const [, response] of await settle(responses)) {
+      expect(response.statusCode).to.equal(429);
+    }
+    expect(warningMessages()).to.deep.equal([
+      'pauseS3Requests: numS3Pauses: 1   s3PauseMs: 1s',
+      'pauseS3Requests: numS3Pauses: 2   s3PauseMs: 1.001s',
+      'pauseS3Requests: numS3Pauses: 3   s3PauseMs: 1.002s'
+    ]);
+
+    await advance(1002);
+    expect(numTimesAllS3PausesEnded()).to.equal(1);
+
+    holdGets = false;
+    const [, response2] = await settle(getDoc());
+    expect(response2.statusCode).to.equal(429);
+    // doubled once (1003 ms × 2), not three times (8024 ms)
+    expect(warningMessages().at(-1)).to.equal('pauseS3Requests: numS3Pauses: 1   s3PauseMs: 2.006s');
+    expect(response2.get('Retry-After')).to.equal('4');
+
+    await advance(2006);
+    expect(numTimesAllS3PausesEnded()).to.equal(2);
   });
 });

@@ -22,7 +22,13 @@ This is a complete rewrite of [reStore](https://github.com/jcoglan/restore).
 
 ## Containerized Installation, Usage & Development
 
-See [the Docker README](./docker/README.md)
+### Running using Docker or Docker Compose
+
+See [the Docker README](./docker/README.md) and/or [`docker-compose.md`](./notes/docker-compose.md)
+
+### Running using Kubernetes
+
+See [`kubernetes.md`](./notes/kubernetes.md) and the `contrib/kubernetes` directory.
 
 ## Installation (non-containerized)
 
@@ -43,7 +49,7 @@ See the `notes` directory for [configuring a reverse proxy](notes/reverse-proxy-
 * Unauthorized clients are rate-limited; an authorized client may use all capacity to back up or restore quickly
 * Correctly handles If-None-Match with ETag [fix relative to Classic]
 * Returns empty listing for nonexistent folder [fix relative to Classic]
-* Supports single byte-range GETs (`Range` header), if the S3 implementation does; see [the S3 notes](./notes/S3-store-router.md#range-requests) (Safari can play video files directly) Doesn't support `If-Range` requests, as the AWS SDK doesn't.
+* Supports single byte-range GETs (`Range` header), if the S3 implementation does; see [the S3 notes](./notes/S3-store-router.md#HTTP-range-requests) (Safari can play video files directly) Doesn't support `If-Range` requests, as the AWS SDK doesn't.
 * Implements recent spec: draft-dejong-remotestorage-22
 
 See [the Express-server-specific documentation](./notes/modular-server.md) for usage.
@@ -64,7 +70,7 @@ See [the Classic-server-specific documentation](./notes/monolithic-server.md) fo
 
 ### In Production
 
-In production, configure systemd (or the equivalent in your OS) to run armadietto.  See [the systemd docs](../contrib/systemd/README.md).
+In production, configure systemd (or the equivalent in your OS) to run armadietto.  See [the systemd docs](./contrib/systemd/README.md).
 Don't use shell scripts nor `nodemon` to keep Armadietto running.
 They respond much slower, are more fragile to unexpected situations, are harder to maintain, and can't be administered like other services.
 
@@ -89,7 +95,7 @@ You should take these steps to keep your storage safe:
   `sudo chmod 0700 /path/to/storage && sudo chown armadietto:armadietto /path/to/storage`
 
 * Do not run armadietto as root; if you need to bind to port 80 or 443 use a
-  reverse proxy like nginx, Apache2, caddy, lighttpd or enable bind capability:
+  reverse proxy like nginx, Apache2, Caddy, lighttpd or enable bind capability:
   ```setcap 'cap_net_bind_service=+ep' `which armadietto` ```
 
 * Ideally, run your storage inside a container or on a dedicated machine

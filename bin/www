@@ -115,6 +115,7 @@ async function start(network) {
 
   /** Listens on provided port, on network interfaces specified by 'host'. */
 
+  server.keepAliveTimeout = 65_000;   // NginX uses 60s
   server.listen(port);
   server.on('error', onError);
   server.on('clientError', clientError); // a client connection emitted an 'error' event

@@ -102,7 +102,7 @@ spec:
               path: /health?READINESS_PROBE   # returns 503 when saturated
             initialDelaySeconds: 6   # > event loop monitor resolution
             periodSeconds: 13   # not multiple of 2 nor 5
-            failureThreshold: 1   # 503=>saturated, immediately stop forwarding requests
+            failureThreshold: 3   # 503=>saturated, stop forwarding requests
           livenessProbe: # an imprecise test, so is very conservative
             httpGet:
               port: 8000

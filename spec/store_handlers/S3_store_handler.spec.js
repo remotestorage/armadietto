@@ -435,4 +435,48 @@ describe('S3 store router', function () {
       expect(res.headers.get('Content-Range')).to.equal(`bytes */${CONTENT.length}`);
     });
   });
+
+  describe('Content-Type over HTTP', function () {
+    before(async function () {
+      const username = 'automated-test-' + Math.round(Math.random() * Number.MAX_SAFE_INTEGER);
+      const user = await this.store.createUser({ username, contactURL: 'r@s.tt' }, new Set());
+      this.userIdContentType = user.username;
+      const [, putRes] = await callMiddleware(this.handler, {
+        method: 'PUT',
+        url: `/${this.userIdContentType}/types/doc.csv`,
+        headers: { 'Content-Length': 2, 'Content-Type': 'text/csv' },
+        body: 'a,b,c'
+      });
+      expect(putRes.statusCode).to.equal(201);
+
+      const app = express();
+      app.set('folder_items_contain_type', true);
+      app.use((_req, res, next) => { res.logNotes = new Set(); next(); });
+      app.use(this.handler);
+      this.contentTypeServer = app.listen(0, '127.0.0.1');
+      await once(this.contentTypeServer, 'listening');
+    });
+
+    after(async function () {
+      if (this.contentTypeServer) {
+        this.contentTypeServer.closeAllConnections();
+        await new Promise(resolve => this.contentTypeServer.close(resolve));
+      }
+      await deleteUsersLoggingFailures(this.accountMgr, [this.userIdContentType]);
+    });
+
+    it('returns the Content-Type a document was stored with, without adding a charset', async function () {
+      const { port } = this.contentTypeServer.address();
+      const url = `http://127.0.0.1:${port}/${this.userIdContentType}/types/doc.csv`;
+
+      const getRes = await fetch(url);
+      expect(getRes.status).to.equal(200);
+      expect(getRes.headers.get('Content-Type')).to.equal('text/csv');
+      expect(await getRes.text()).to.equal('a,b,c');
+
+      const headRes = await fetch(url, { method: 'HEAD' });
+      expect(headRes.status).to.equal(200);
+      expect(headRes.headers.get('Content-Type')).to.equal('text/csv');
+    });
+  });
 });

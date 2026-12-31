@@ -60,6 +60,15 @@ module.exports.shouldCrudBlobs = function () {
   });
 
   describe('GET', function () {
+    for (const username of ['', '.', '..']) {
+      describe(`when the client uses an invalid username of “${username}”`, function () {
+        it('returns a 4xx error', async function () {
+          const res = await get(this.app, `/storage/${username}/cat/thing`, this.good_token);
+          expect(res.statusCode).to.be.oneOf([400, 401, 404]);
+        });
+      });
+    }
+
     describe('when the client uses a zero-length folder name', function () {
       it('returns a 400', async function () {
         const res = await get(this.app, '/storage/zebcoe/locog//seats', this.good_token);

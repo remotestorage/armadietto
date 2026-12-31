@@ -129,6 +129,14 @@ describe('Storage (monolithic)', function () {
       sandbox.restore();
     });
 
+    describe('when no token is used', function () {
+      it('returns 400 Bad Request for a path with disallowed characters', async function () {
+        const res = await chai.request(this.app).get('/storage/anyone/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:').set('Origin', 'http://someapp');
+        expect(res).to.have.status(400);
+        expect(res).to.have.header('Access-Control-Allow-Origin', 'http://someapp');
+      });
+    });
+
     describe('when a valid access token is used', function () {
       it('ask the store for an item conditionally based on If-None-Match', async function () {
         await chai.request(this.app).get('/storage/zebcoe/locog/seats')

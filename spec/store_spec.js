@@ -270,6 +270,56 @@ sharedExamplesFor('Stores', (store) => {
             });
           });
 
+          it('lists the decoded names of folders and documents', async () => {
+            await store.put('boris', '/names/my%20notes%3F/todo', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/names/caf%C3%A9%20%26%20bar/todo', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/names/todo%20list.txt', 'text/plain', Buffer.from('ab'));
+            await store.put('boris', '/names/me%40example.com%2B1', 'text/plain', Buffer.from('abc'));
+            const { item } = await store.get('boris', '/names/');
+            expect(item.items).to.have.all.keys('my notes?/', 'café & bar/', 'todo list.txt', 'me@example.com+1');
+            expect(item.items['me@example.com+1']).to.deep.equal({
+              'Content-Type': 'text/plain',
+              'Content-Length': 3,
+              ETag: item.items['me@example.com+1'].ETag
+            });
+          });
+
+          it('lists names that contain a percent sign', async () => {
+            await store.put('boris', '/percent/50%2540off/100%25', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/percent/20%2540off', 'text/plain', Buffer.from('a'));
+            const { item } = await store.get('boris', '/percent/');
+            expect(item.items).to.have.all.keys('50%40off/', '20%40off');
+            const { item: folder } = await store.get('boris', '/percent/50%2540off/');
+            expect(folder.items).to.have.all.keys('100%');
+          });
+
+          it('doesn\'t confuse a document with a folder whose encoded name is similar', async () => {
+            await store.put('boris', '/similar/a%40b/x', 'text/plain', Buffer.from('a'));
+            await store.delete('boris', '/similar/a%40b/x');
+            await store.put('boris', '/similar/a%2540b', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/similar/C%23', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/similar/C%2523/x', 'text/plain', Buffer.from('a'));
+            const { item } = await store.get('boris', '/similar/');
+            expect(item.items).to.have.all.keys('a%40b', 'C#', 'C%23/');
+          });
+
+          it('lists names that can\'t be fully decoded', async () => {
+            await store.put('boris', '/odd/100%/todo', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/odd/a%2Fb%20c/todo', 'text/plain', Buffer.from('a'));
+            await store.put('boris', '/odd/d%2fe%20f', 'text/plain', Buffer.from('a'));
+            const { item } = await store.get('boris', '/odd/');
+            expect(item.items).to.have.all.keys('100%/', 'a%2Fb c/', 'd%2fe f');
+          });
+
+          it('returns documents by the encoded form of the listed names', async () => {
+            await store.put('boris', '/roundtrip/a%40b%20c/d%26e%3F', 'text/plain', Buffer.from('found'));
+            const [folder] = Object.keys((await store.get('boris', '/roundtrip/')).item.items);
+            const folderPath = `/roundtrip/${encodeURIComponent(folder.slice(0, -1))}/`;
+            const [document] = Object.keys((await store.get('boris', folderPath)).item.items);
+            const { item } = await store.get('boris', folderPath + encodeURIComponent(document));
+            expect(item.value).to.deep.equal(Buffer.from('found'));
+          });
+
           it('returns null for a non-existant directory', async () => {
             const { item } = await store.get('boris', '/photos/qux/');
             expect(item.items).to.be.deep.equal({});
